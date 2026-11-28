@@ -402,7 +402,7 @@ void main() {
   p += dir * sin(u_time * 1.6 + a_r.x * 21.0) * (1.5 + u_out * 26.0);
   p += dir * u_out * u_out * 430.0;                        // 最后散开
   gl_Position = vec4(p.x / u_halfW, p.y / u_halfH, 0.0, 1.0);
-  gl_PointSize = max(1.0, (1.5 + a_r.z * 2.7) * u_dpr * (0.5 + 0.5 * e) * (1.0 - u_out * 0.55));
+  gl_PointSize = max(1.0, (2.0 + a_r.z * 2.6) * u_dpr * (0.5 + 0.5 * e) * (1.0 - u_out * 0.55));
   v_a = smoothstep(0.0, 0.30, t) * (1.0 - u_out * u_out);
   v_tone = a_r.z;
 }`;
@@ -419,14 +419,14 @@ void main() {
   vec3 c2 = vec3(0.55, 0.84, 1.00);
   vec3 c3 = vec3(0.72, 1.00, 0.93);
   vec3 col = v_tone < 0.5 ? mix(c1, c2, v_tone * 2.0) : mix(c2, c3, (v_tone - 0.5) * 2.0);
-  gl_FragColor = vec4(col * (1.30 + v_tone * 0.45), a);
+  gl_FragColor = vec4(col * (1.55 + v_tone * 0.50), a);
 }`;
 const progTX = makeProgram(TX_VS, TX_FS);
 const U_TX = locs(progTX, ['u_form', 'u_out', 'u_size', 'u_halfW', 'u_halfH', 'u_dpr', 'u_time']);
 const A_TX = attrs(progTX, ['a_pt', 'a_r']);
 
 const txBuf = gl.createBuffer();
-let txCount = 0, txStr = '', txT = -1, txHold = 3.2;
+let txCount = 0, txStr = '', txT = -1, txHold = 3.2, txSize = 120;
 const txCv = document.createElement('canvas');
 const txCx = txCv.getContext('2d', { willReadFrequently: true });
 
@@ -445,13 +445,13 @@ function buildTextPts(str, gap) {
   c.fillStyle = '#fff';
   c.fillText(str, txCv.width / 2, txCv.height / 2);
   const img = c.getImageData(0, 0, txCv.width, txCv.height).data;
-  const data = [], step = gap || 3;
+  const data = [], step = gap || 2;
   for (let y = 0; y < txCv.height; y += step) {
     for (let x = 0; x < txCv.width; x += step) {
       if (img[(y * txCv.width + x) * 4 + 3] > 120) {
         data.push(
-          (x - txCv.width / 2) / (txCv.width / 2),         // 归一化 x ∈ [-1,1]
-          (txCv.height / 2 - y) / (txCv.width / 2),        // 归一化 y（保持宽高比）
+          (x - txCv.width / 2) / fs,                       // 以字号为单位归一化
+          (txCv.height / 2 - y) / fs,                      // 保持宽高比
           Math.random(), Math.random(), Math.random()
         );
       }
@@ -464,7 +464,10 @@ function buildTextPts(str, gap) {
 
 // 弹一句文字粒子
 function popText(str, hold) {
-  if (str !== txStr) { txCount = buildTextPts(str); txStr = str; }
+  if (str !== txStr) {
+    txCount = buildTextPts(str); txStr = str;
+    txSize = Math.min(W * 0.44 / Math.max(2, [...str].length), 150);   // 字数少就放大
+  }
   txT = tNow; txHold = hold || 3.2;
 }
 
@@ -891,6 +894,15 @@ function render(ts) {
     else explodeVal = x;                                  // 线性交给着色器塑形
   } else explodeVal = 0;
 
+  /* --- 文字粒子显隐（0→1→0），同时用来压暗背后的树 --- */
+  let textA = 0;
+  if (txT >= 0) {
+    const el = tNow - txT;
+    const fin = Math.min(1, el / 0.55);
+    const fout = el > txHold ? Math.max(0, 1 - (el - txHold) / 0.9) : 1;
+    textA = fin * fout;
+  }
+
   if (shock >= 0) { shock += dt / 0.9; if (shock > 1) shock = -1; }
 
   // 闲置一段时间自动来一发
@@ -988,7 +1000,7 @@ function render(ts) {
   gl.uniform1f(U_PT.u_offY, offY);
   gl.uniform1f(U_PT.u_dpr, DPR);
   gl.uniform1f(U_PT.u_explode, explodeVal);
-  gl.uniform1f(U_PT.u_bright, bright * (1 + Math.sin(Math.PI * explodeVal) * 0.25));
+  gl.uniform1f(U_PT.u_bright, bright * (1 + Math.sin(Math.PI * explodeVal) * 0.25) * (1 - 0.55 * textA));
   gl.uniform1f(U_PT.u_treeH, CFG.TREE_H);
 
   gl.bindBuffer(gl.ARRAY_BUFFER, bufHome); gl.enableVertexAttribArray(A_PT.a_home); gl.vertexAttribPointer(A_PT.a_home, 3, gl.FLOAT, false, 0, 0);
@@ -1007,7 +1019,7 @@ function render(ts) {
       gl.useProgram(progTX);
       gl.uniform1f(U_TX.u_form, form);
       gl.uniform1f(U_TX.u_out, out);
-      gl.uniform1f(U_TX.u_size, Math.min(W * 0.21, 340));
+      gl.uniform1f(U_TX.u_size, txSize);                    // 字号（像素）
       gl.uniform1f(U_TX.u_halfW, W / 2);
       gl.uniform1f(U_TX.u_halfH, H / 2);
       gl.uniform1f(U_TX.u_dpr, DPR);
