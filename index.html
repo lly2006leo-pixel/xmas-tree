@@ -1,0 +1,917 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
+<title>🎄 Interactive Christmas Tree · WebGL</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #01030a; }
+  #gl { position: fixed; inset: 0; display: block; cursor: grab; touch-action: none; }
+  #gl.dragging { cursor: grabbing; }
+
+  /* 标题用 DOM 渲染，比 canvas 文字锐利，辉光交给 CSS */
+  .overlay { position: fixed; left: 0; right: 0; bottom: 0; padding-bottom: 4.2vh; text-align: center; pointer-events: none; z-index: 5; transition: opacity .35s ease; }
+  .overlay .title {
+    font: 700 clamp(26px, 3.9vw, 62px)/1.05 "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+    letter-spacing: .02em;
+    background: linear-gradient(100deg, #ffe6a6 0%, #fffdf4 42%, #fffdf4 58%, #ffcf7a 100%);
+    -webkit-background-clip: text; background-clip: text; color: transparent;
+    filter: drop-shadow(0 0 18px rgba(255, 205, 110, .75)) drop-shadow(0 0 60px rgba(255, 170, 60, .35));
+  }
+  .overlay .sub {
+    margin-top: .5em;
+    font: 600 clamp(13px, 1.5vw, 22px)/1 "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+    letter-spacing: .28em; color: #c8ffe6; opacity: .92;
+    text-shadow: 0 0 14px rgba(110, 255, 200, .8), 0 0 44px rgba(60, 220, 160, .45);
+  }
+
+  .hud { position: fixed; top: 18px; right: 18px; display: flex; gap: 9px; z-index: 10; flex-wrap: wrap; justify-content: flex-end; max-width: 60vw; }
+  .hud button {
+    font: 500 13px/1 "Segoe UI", "Microsoft YaHei", sans-serif;
+    color: #d9f5e6; background: rgba(160, 255, 220, .05);
+    border: 1px solid rgba(140, 255, 200, .22); border-radius: 999px;
+    padding: 10px 15px; cursor: pointer; backdrop-filter: blur(10px);
+    transition: .18s ease; white-space: nowrap;
+  }
+  .hud button:hover { background: rgba(140, 255, 200, .16); border-color: rgba(140, 255, 200, .55); transform: translateY(-1px); }
+  .hud button.on { background: rgba(255, 214, 96, .18); border-color: rgba(255, 214, 96, .6); color: #ffe9ad; box-shadow: 0 0 18px rgba(255, 200, 90, .25); }
+  .hud button.boom { background: rgba(255, 90, 120, .16); border-color: rgba(255, 110, 140, .55); color: #ffd0da; }
+  .hud button.boom:hover { background: rgba(255, 90, 120, .3); }
+
+  .cam { position: fixed; left: 18px; bottom: 18px; width: 232px; z-index: 10; border-radius: 16px; overflow: hidden;
+         background: #000; border: 1px solid rgba(140, 255, 200, .28); box-shadow: 0 10px 40px rgba(0, 0, 0, .6); }
+  .cam.hidden { display: none; }
+  .cam video { display: none; }
+  .cam canvas { display: block; width: 100%; height: auto; }
+  .cam #camTip { position: absolute; left: 0; right: 0; bottom: 0; padding: 6px 9px; font: 12px/1.3 "Segoe UI", "Microsoft YaHei", sans-serif;
+                 color: #d8ffe9; background: linear-gradient(to top, rgba(0, 0, 0, .8), rgba(0, 0, 0, 0)); }
+
+  .hint { position: fixed; left: 50%; bottom: 12px; transform: translateX(-50%); z-index: 10; text-align: center;
+          font: 12px/1.5 "Segoe UI", "Microsoft YaHei", sans-serif; color: rgba(200, 235, 220, .4); letter-spacing: .5px; white-space: nowrap; pointer-events: none; }
+  @media (max-width: 620px) { .hint { font-size: 11px; white-space: normal; width: 92vw; } .hud { top: 12px; right: 12px; gap: 6px; } .hud button { padding: 8px 11px; font-size: 12px; } }
+</style>
+</head>
+<body>
+<canvas id="gl"></canvas>
+
+<div class="overlay" id="overlay">
+  <div class="title" id="title">Merry Christmas</div>
+  <div class="sub" id="sub">圣诞快乐 · 2026</div>
+</div>
+
+<div class="cam hidden" id="camBox">
+  <video id="camVid" playsinline muted autoplay></video>
+  <canvas id="camCv" width="232" height="174"></canvas>
+  <div id="camTip">正在唤醒摄像头…</div>
+</div>
+
+<div class="hud">
+  <button id="btnBoom" class="boom">💥 炸裂</button>
+  <button id="btnHand">✋ 手势</button>
+  <button id="btnMusic">🔔 音乐</button>
+  <button id="btnSnow" class="on">❄ 雪</button>
+  <button id="btnReset">↺ 复位</button>
+</div>
+
+<div class="hint">点击 / 空格 = 炸裂重组 ｜ 拖拽旋转 · 滚轮缩放 ｜ ✋ 手势：移动转树 · 靠近放大 · 张掌炸裂 · 握拳变暗</div>
+
+<script>
+(() => {
+'use strict';
+
+/* ============================================================
+   0. 配置
+   ============================================================ */
+const CFG = {
+  COUNT:   42000,     // 粒子总数（显卡弱就调 20000）
+  TREE_R:  200,       // 树半径
+  TREE_H:  560,       // 树高
+  FOV:     1500,
+  SPIN:    0.14,      // 自动旋转
+  EXPLODE: 2.6,       // 一次炸裂持续秒数
+  TITLE:   'Merry Christmas',
+  SUBTITLE:'圣诞快乐 · 2026'
+};
+const qs = new URLSearchParams(location.search);
+if (qs.get('text')) CFG.TITLE = qs.get('text');
+if (qs.get('sub'))  CFG.SUBTITLE = qs.get('sub');
+document.getElementById('title').textContent = CFG.TITLE;
+document.getElementById('sub').textContent = CFG.SUBTITLE;
+
+/* ============================================================
+   1. WebGL 初始化
+   ============================================================ */
+const canvas = document.getElementById('gl');
+const gl = canvas.getContext('webgl', { antialias: false, alpha: false, depth: false, powerPreference: 'high-performance' })
+        || canvas.getContext('experimental-webgl');
+if (!gl) {
+  document.body.innerHTML = '<div style="color:#fff;font:16px sans-serif;padding:40px">你的浏览器不支持 WebGL，无法运行这个页面。</div>';
+  throw new Error('no webgl');
+}
+
+let W = 0, H = 0, DPR = 1, baseScale = 1;
+let offY = 0;         // 场景整体在屏幕上抬高的像素（给底部文字留位置）
+
+function resize() {
+  DPR = Math.min(window.devicePixelRatio || 1, 2);
+  W = window.innerWidth; H = window.innerHeight;
+  canvas.width  = Math.floor(W * DPR);
+  canvas.height = Math.floor(H * DPR);
+  canvas.style.width = W + 'px';
+  canvas.style.height = H + 'px';
+  baseScale = Math.max(0.40, Math.min(H / 900, W / 470, 2.2));
+  offY = (0.5 - 0.44) * H;      // 场景中心上移 6%，把画面下方留给文字
+}
+
+function compile(type, src) {
+  const s = gl.createShader(type);
+  gl.shaderSource(s, src);
+  gl.compileShader(s);
+  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error('shader: ' + gl.getShaderInfoLog(s) + '\n' + src);
+  return s;
+}
+function makeProgram(vsSrc, fsSrc) {
+  const p = gl.createProgram();
+  gl.attachShader(p, compile(gl.VERTEX_SHADER, vsSrc));
+  gl.attachShader(p, compile(gl.FRAGMENT_SHADER, fsSrc));
+  gl.linkProgram(p);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error('link: ' + gl.getProgramInfoLog(p));
+  return p;
+}
+function locs(p, names) { const o = {}; for (const n of names) o[n] = gl.getUniformLocation(p, n); return o; }
+function attrs(p, names) { const o = {}; for (const n of names) o[n] = gl.getAttribLocation(p, n); return o; }
+
+/* ============================================================
+   2. 着色器
+   ============================================================ */
+
+/* ---- 2.1 背景：径向渐变 + 暗角 ---- */
+const BG_VS = `
+attribute vec2 a_p;
+varying vec2 v_uv;
+void main() {
+  v_uv = a_p * 0.5 + 0.5;
+  gl_Position = vec4(a_p, 0.0, 1.0);
+}`;
+const BG_FS = `
+precision mediump float;
+uniform vec2 u_res;
+uniform float u_time;
+varying vec2 v_uv;
+void main() {
+  vec2 p = v_uv - vec2(0.5, 0.56);
+  p.x *= u_res.x / u_res.y;
+  float d = length(p);
+  vec3 deep = vec3(0.006, 0.012, 0.030);
+  vec3 glow = vec3(0.030, 0.115, 0.085);
+  float g = exp(-d * 2.4);
+  // 极光一样的缓慢呼吸
+  float aur = 0.5 + 0.5 * sin(u_time * 0.25 + v_uv.x * 3.0);
+  vec3 col = deep + glow * g * (0.75 + 0.45 * aur);
+  float vig = smoothstep(1.20, 0.10, d);
+  col *= 0.40 + 0.60 * vig;
+  gl_FragColor = vec4(col, 1.0);
+}`;
+
+/* ---- 2.2 3D 粒子 ---- */
+const PT_VS = `
+precision highp float;
+attribute vec3 a_home;    // 树上的家
+attribute vec3 a_dir;     // 炸裂方向
+attribute vec3 a_col;     // 颜色
+attribute vec3 a_meta;    // x=尺寸 y=相位 z=闪烁速度
+
+uniform mat3 u_rot;
+uniform float u_time, u_fov, u_scale, u_halfW, u_halfH, u_offY, u_dpr;
+uniform float u_explode, u_bright, u_treeH;
+
+varying vec3 v_col;
+
+void main() {
+  vec3 p = a_home;
+
+  // 微呼吸：整棵树活着的感觉
+  p.x += sin(u_time * 0.90 + a_home.y * 0.020 + a_meta.y * 6.283) * 2.8;
+  p.z += cos(u_time * 0.75 + a_home.y * 0.017 + a_meta.y * 6.283) * 2.8;
+  p.y += sin(u_time * 0.60 + a_meta.y * 12.0) * 1.2;
+
+  // ---- 炸裂：错峰飞出 → 漩涡 → 收束归位 ----
+  float delay = a_meta.y * 0.20;
+  float t = clamp((u_explode - delay) / 0.80, 0.0, 1.0);
+  // 0 → 0.22 猛地炸开，0.22 → 1 慢慢收回去
+  float burst = t < 0.22
+    ? pow(t / 0.22, 0.55)
+    : pow(max(0.0, 1.0 - (t - 0.22) / 0.78), 2.2);
+  p += a_dir * burst * 560.0;
+  float ang = burst * 1.7;
+  float ca = cos(ang), sa = sin(ang);
+  p.xz = mat2(ca, -sa, sa, ca) * p.xz;
+
+  // ---- 相机 ----
+  vec3 q = u_rot * p;
+  float k = u_fov / (u_fov + q.z);
+  vec2 sp = q.xy * k * u_scale;
+  gl_Position = vec4(sp.x / u_halfW, (sp.y + u_offY) / u_halfH, 0.0, 1.0);
+
+  // ---- 亮度：透视 + 闪烁 + 沿树上升的光波 + 炸裂闪光 ----
+  float tw = 0.62 + 0.38 * sin(u_time * (0.7 + a_meta.z) + a_meta.y * 30.0);
+  float bright = (0.45 + 0.55 * k) * tw;
+  float waveY = fract(u_time * 0.20) * 760.0 - 150.0;
+  bright += 1.35 * max(0.0, 1.0 - abs(a_home.y - waveY) / 85.0);
+  // 越靠树顶粒子越挤，必须按高度压亮度，否则顶上一片死白
+  float uu = clamp((a_home.y + u_treeH * 0.5) / u_treeH, 0.0, 1.0);
+  bright *= mix(1.0, 0.24, pow(uu, 1.7));
+  bright *= (1.0 + burst * 1.25) * u_bright;
+
+  v_col = a_col * bright;
+  gl_PointSize = max(1.0, a_meta.x * k * u_scale * u_dpr * (1.0 + burst * 0.55));
+}`;
+const PT_FS = `
+precision mediump float;
+varying vec3 v_col;
+void main() {
+  vec2 d = gl_PointCoord - vec2(0.5);
+  float r = length(d) * 2.0;
+  if (r > 1.0) discard;
+  float a = 1.0 - r;
+  a = a * a * pow(a, 1.4) * (2.3 - 1.3 * a);   // 亮核 + 柔边
+  gl_FragColor = vec4(v_col, a);
+}`;
+
+/* ---- 2.3 屏幕点（星星 / 雪） ---- */
+const SP_VS = `
+precision mediump float;
+attribute vec2 a_p;
+attribute float a_s;
+attribute float a_a;
+uniform float u_time, u_dpr, u_twinkle;
+varying float v_a;
+void main() {
+  gl_Position = vec4(a_p * 2.0 - 1.0, 0.0, 1.0);
+  gl_PointSize = max(1.0, a_s * u_dpr);
+  float ph = fract(a_p.x * 37.13 + a_p.y * 17.71);
+  float tw = 1.0 - u_twinkle + u_twinkle * (0.35 + 0.65 * (0.5 + 0.5 * sin(u_time * (0.9 + ph * 2.6) + ph * 30.0)));
+  v_a = a_a * tw;
+}`;
+const SP_FS = `
+precision mediump float;
+varying float v_a;
+void main() {
+  vec2 d = gl_PointCoord - vec2(0.5);
+  float r = length(d) * 2.0;
+  if (r > 1.0) discard;
+  float a = pow(1.0 - r, 2.0) * v_a;
+  gl_FragColor = vec4(vec3(1.0), a);
+}`;
+
+/* ---- 2.4 光斑 / 光芒 / 冲击波 ---- */
+const QD_VS = `
+attribute vec2 a_q;
+uniform vec2 u_center, u_size, u_half;
+uniform float u_ang;
+varying vec2 v_uv;
+void main() {
+  v_uv = a_q;
+  float c = cos(u_ang), s = sin(u_ang);
+  vec2 r = mat2(c, -s, s, c) * (a_q * u_size);
+  vec2 p = u_center + r;
+  gl_Position = vec4(p.x / u_half.x, p.y / u_half.y, 0.0, 1.0);
+}`;
+const QD_FS = `
+precision mediump float;
+uniform vec3 u_col;
+uniform float u_alpha, u_mode;
+varying vec2 v_uv;
+void main() {
+  float r = length(v_uv);
+  float a;
+  if (u_mode < 0.5) {            // 圆形柔光
+    a = pow(max(0.0, 1.0 - r), 2.6);
+  } else if (u_mode < 1.5) {     // 光芒（十字/射线）
+    float across = pow(max(0.0, 1.0 - abs(v_uv.y)), 2.4);
+    float along  = pow(max(0.0, 1.0 - abs(v_uv.x)), 1.5);
+    a = across * along;
+  } else {                        // 冲击波圆环
+    a = exp(-pow((r - 0.80) / 0.11, 2.0));
+  }
+  a *= u_alpha;
+  gl_FragColor = vec4(u_col * a, a);
+}`;
+
+/* ============================================================
+   3. 程序与缓冲区
+   ============================================================ */
+const progBG = makeProgram(BG_VS, BG_FS);
+const progPT = makeProgram(PT_VS, PT_FS);
+const progSP = makeProgram(SP_VS, SP_FS);
+const progQD = makeProgram(QD_VS, QD_FS);
+
+const U_BG = locs(progBG, ['u_res', 'u_time']);
+const U_PT = locs(progPT, ['u_rot', 'u_time', 'u_fov', 'u_scale', 'u_halfW', 'u_halfH', 'u_offY', 'u_dpr', 'u_explode', 'u_bright', 'u_treeH']);
+const A_PT = attrs(progPT, ['a_home', 'a_dir', 'a_col', 'a_meta']);
+const U_SP = locs(progSP, ['u_time', 'u_dpr', 'u_twinkle']);
+const A_SP = attrs(progSP, ['a_p', 'a_s', 'a_a']);
+const U_QD = locs(progQD, ['u_center', 'u_size', 'u_half', 'u_ang', 'u_col', 'u_alpha', 'u_mode']);
+const A_QD = attrs(progQD, ['a_q']);
+
+const quadBuf = gl.createBuffer();
+gl.bindBuffer(gl.ARRAY_BUFFER, quadBuf);
+gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+
+/* ============================================================
+   4. 生成 4.2 万个粒子：位置 / 炸裂方向 / 颜色 / 尺寸
+   ============================================================ */
+const N = CFG.COUNT;
+const aHome = new Float32Array(N * 3);
+const aDir  = new Float32Array(N * 3);
+const aCol  = new Float32Array(N * 3);
+const aMeta = new Float32Array(N * 3);
+
+// 调色板（线性化前的近似 sRGB，直接喂给 GPU）
+const PAL = [
+  [0.07, 0.52, 0.30],   // 深松绿
+  [0.13, 0.78, 0.44],   // 松绿
+  [0.28, 1.00, 0.60],   // 亮绿
+  [0.68, 1.00, 0.84],   // 冰绿高光
+  [1.00, 0.86, 0.42],   // 金
+  [1.00, 0.58, 0.26],   // 橙
+  [1.00, 0.28, 0.38],   // 圣诞红
+  [0.50, 0.84, 1.00],   // 冰蓝
+  [1.00, 1.00, 1.00]    // 白
+];
+
+(function buildParticles() {
+  const R = CFG.TREE_R, Ht = CFG.TREE_H;
+  let i = 0;
+  while (i < N) {
+    // u: 0 底部 → 1 树顶；pow 让底部更密，像真松枝
+    const u = Math.min(0.985, Math.pow(Math.random(), 0.62));
+    if (u > 0.86 && Math.random() > 0.16) continue;    // 树尖只留少量，避免糊成白光
+
+    // 6 层枝盘起伏：sin 让半径一张一缩，才有树的味道
+    const tier = 1 + 0.15 * Math.sin(u * Math.PI * 2 * 6);
+    const rad = R * Math.pow(1 - u, 1.06) * (0.80 + Math.random() * 0.20) * tier;
+    const ang = i * 2.399963 + (Math.random() - 0.5) * 0.5;   // 黄金角，铺得均匀不结块
+    const y = -Ht / 2 + u * Ht;
+
+    aHome[i * 3]     = Math.cos(ang) * rad;
+    aHome[i * 3 + 1] = y;
+    aHome[i * 3 + 2] = Math.sin(ang) * rad;
+
+    // 炸裂方向：向外 + 略微向上，长度随机，像烟花散开
+    let dx = Math.random() * 2 - 1, dy = (Math.random() * 2 - 1) * 0.7 + 0.35, dz = Math.random() * 2 - 1;
+    const len = Math.hypot(dx, dy, dz) || 1;
+    const mag = 0.45 + Math.pow(Math.random(), 0.7) * 1.05;
+    aDir[i * 3]     = dx / len * mag;
+    aDir[i * 3 + 1] = dy / len * mag;
+    aDir[i * 3 + 2] = dz / len * mag;
+
+    // 颜色：主体绿色，少量金/红/冰蓝装饰球
+    let ci = u < 0.45 ? 0 : (u < 0.80 ? 1 : 2);
+    let size = 3.0 + Math.random() * 2.2;
+    const r = Math.random();
+    if (r < 0.040)      { ci = 4; size = 5.2 + Math.random() * 2.6; }
+    else if (r < 0.090) { ci = 6; size = 4.8 + Math.random() * 2.4; }
+    else if (r < 0.125) { ci = 7; size = 4.2 + Math.random() * 2.0; }
+    else if (r < 0.145) { ci = 8; size = 3.8 + Math.random() * 1.8; }
+    else if (Math.random() < 0.16) ci = 3;
+    const c = PAL[ci];
+    const jitter = 0.85 + Math.random() * 0.3;         // 颜色微抖，避免死板
+    aCol[i * 3]     = c[0] * jitter;
+    aCol[i * 3 + 1] = c[1] * jitter;
+    aCol[i * 3 + 2] = c[2] * jitter;
+
+    aMeta[i * 3]     = size;
+    aMeta[i * 3 + 1] = Math.random();                  // 相位（决定炸裂错峰顺序 + 闪烁）
+    aMeta[i * 3 + 2] = Math.random() * 2.2;            // 闪烁速度
+
+    i++;
+  }
+})();
+
+// 上传到 GPU（一次性）
+const bufHome = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, bufHome); gl.bufferData(gl.ARRAY_BUFFER, aHome, gl.STATIC_DRAW);
+const bufDir  = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, bufDir);  gl.bufferData(gl.ARRAY_BUFFER, aDir,  gl.STATIC_DRAW);
+const bufCol  = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, bufCol);  gl.bufferData(gl.ARRAY_BUFFER, aCol,  gl.STATIC_DRAW);
+const bufMeta = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, bufMeta); gl.bufferData(gl.ARRAY_BUFFER, aMeta, gl.STATIC_DRAW);
+
+/* 星星（屏幕坐标） */
+const STAR_N = 620;
+const starP = new Float32Array(STAR_N * 2), starS = new Float32Array(STAR_N), starA = new Float32Array(STAR_N);
+for (let i = 0; i < STAR_N; i++) {
+  starP[i * 2] = Math.random();
+  starP[i * 2 + 1] = Math.random() * 0.95;
+  starS[i] = 0.8 + Math.random() * 1.9;
+  starA[i] = 0.25 + Math.random() * 0.55;
+}
+const bufStarP = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, bufStarP); gl.bufferData(gl.ARRAY_BUFFER, starP, gl.STATIC_DRAW);
+const bufStarS = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, bufStarS); gl.bufferData(gl.ARRAY_BUFFER, starS, gl.STATIC_DRAW);
+const bufStarA = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, bufStarA); gl.bufferData(gl.ARRAY_BUFFER, starA, gl.STATIC_DRAW);
+
+/* 雪（每帧更新位置） */
+const SNOW_N = 900;
+const snow = [];
+for (let i = 0; i < SNOW_N; i++) {
+  snow.push({ x: Math.random(), y: Math.random(), v: 0.010 + Math.random() * 0.055,
+              dr: (Math.random() - 0.5) * 0.02, s: 0.9 + Math.random() * 2.2, ph: Math.random() * 6.283 });
+}
+const snowP = new Float32Array(SNOW_N * 2), snowS = new Float32Array(SNOW_N), snowA = new Float32Array(SNOW_N);
+for (let i = 0; i < SNOW_N; i++) { snowS[i] = snow[i].s; snowA[i] = 0.35 + Math.random() * 0.4; }
+const bufSnowP = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, bufSnowP); gl.bufferData(gl.ARRAY_BUFFER, snowP, gl.DYNAMIC_DRAW);
+const bufSnowS = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, bufSnowS); gl.bufferData(gl.ARRAY_BUFFER, snowS, gl.STATIC_DRAW);
+const bufSnowA = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, bufSnowA); gl.bufferData(gl.ARRAY_BUFFER, snowA, gl.STATIC_DRAW);
+
+/* ============================================================
+   5. 状态
+   ============================================================ */
+let rotY = 0.5, rotX = -0.05, zoom = 1;
+let vRotY = 0;
+let mx = -9999, my = -9999;
+let dragging = false, lastX = 0, lastY = 0, movedPx = 0;
+let tNow = 0, lastT = 0;
+let expElapsed = -1;          // <0 表示没在炸
+let explodeVal = 0;           // 0..1 送进着色器
+let shock = -1;               // 冲击波计时
+let bright = 1;               // 手势"握拳"压暗
+let snowOn = true;
+let autoDemo = 8;             // 闲置自动放一次
+
+function explode() {
+  if (expElapsed >= 0 && expElapsed < 0.35) return;   // 防连点
+  expElapsed = 0;
+  shock = 0;
+}
+
+/* ============================================================
+   6. 输入
+   ============================================================ */
+canvas.addEventListener('pointerdown', e => {
+  dragging = true; movedPx = 0;
+  lastX = e.clientX; lastY = e.clientY;
+  canvas.classList.add('dragging');
+  canvas.setPointerCapture(e.pointerId);
+});
+canvas.addEventListener('pointermove', e => {
+  mx = e.clientX; my = e.clientY;
+  if (!dragging) return;
+  const dx = e.clientX - lastX, dy = e.clientY - lastY;
+  rotY += dx * 0.0075;
+  rotX = Math.max(-0.62, Math.min(0.62, rotX + dy * 0.0030));
+  vRotY = dx * 0.009;
+  movedPx += Math.abs(dx) + Math.abs(dy);
+  lastX = e.clientX; lastY = e.clientY;
+});
+canvas.addEventListener('pointerup', e => {
+  dragging = false;
+  canvas.classList.remove('dragging');
+  if (movedPx < 8) { explode(); chime(); }
+});
+canvas.addEventListener('pointercancel', () => { dragging = false; canvas.classList.remove('dragging'); });
+canvas.addEventListener('pointerleave', () => { mx = -9999; my = -9999; });
+canvas.addEventListener('wheel', e => {
+  e.preventDefault();
+  zoom = Math.max(0.5, Math.min(2.6, zoom * (1 - e.deltaY * 0.0012)));
+}, { passive: false });
+
+let pinch0 = 0;
+canvas.addEventListener('touchstart', e => {
+  if (e.touches.length === 2) pinch0 = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
+}, { passive: true });
+canvas.addEventListener('touchmove', e => {
+  if (e.touches.length === 2 && pinch0) {
+    const d = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
+    zoom = Math.max(0.5, Math.min(2.6, zoom * (d / pinch0)));
+    pinch0 = d;
+  }
+}, { passive: true });
+
+window.addEventListener('keydown', e => {
+  const k = e.key.toLowerCase();
+  if (k === ' ')      { e.preventDefault(); explode(); chime(); }
+  else if (k === 's') toggleSnow();
+  else if (k === 'm') toggleMusic();
+  else if (k === 'r') { rotY = 0.5; rotX = -0.05; zoom = 1; }
+});
+
+/* ============================================================
+   7. 手势（MediaPipe HandLandmarker，模型在本地 lib/）
+   ============================================================ */
+const camBox = document.getElementById('camBox');
+const camVid = document.getElementById('camVid');
+const camCv  = document.getElementById('camCv');
+const camCtx = camCv.getContext('2d');
+const camTip = document.getElementById('camTip');
+const clamp = (v, a, b) => v < a ? a : (v > b ? b : v);
+
+const G = {
+  on: false, active: false, lastSeen: 0, busy: false,
+  lm: null, stream: null, lastVideoTime: -1,
+  t: { rotY: 0, rotX: -0.05, zoom: 1, dim: 1 },
+  palm: 0.16, prevExt: 0, prevPinch: 1, lastFire: 0
+};
+const HAND_BONES = [[0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[5,9],[9,10],[10,11],[11,12],
+                    [9,13],[13,14],[14,15],[15,16],[13,17],[17,18],[18,19],[19,20],[0,17]];
+
+function readHand(lms, now) {
+  const wrist = lms[0], mid = lms[9];
+  const palm = Math.hypot(wrist.x - mid.x, wrist.y - mid.y) || 0.001;
+  G.palm += (palm - G.palm) * 0.15;
+
+  G.t.rotY = (mid.x - 0.5) * 3.0;                                     // 左右移 → 转
+  G.t.rotX = clamp((mid.y - 0.42) * 1.3, -0.5, 0.5);                  // 上下移 → 俯仰
+  G.t.zoom = clamp(0.55 + (G.palm - 0.10) * 3.4, 0.72, 1.75);         // 靠近 → 放大
+
+  let ext = 0;
+  for (const [tip, pip] of [[8,6],[12,10],[16,14],[20,18]]) {
+    const dTip = Math.hypot(lms[tip].x - wrist.x, lms[tip].y - wrist.y);
+    const dPip = Math.hypot(lms[pip].x - wrist.x, lms[pip].y - wrist.y);
+    if (dTip > dPip * 1.15) ext++;
+  }
+  const pinch = Math.hypot(lms[4].x - lms[8].x, lms[4].y - lms[8].y) / palm;
+
+  G.t.dim = ext <= 1 ? 0.45 : 1;                                      // 握拳 → 变暗
+
+  if (ext >= 4 && G.prevExt < 3 && now - G.lastFire > 700) {          // 张开五指 → 炸裂
+    G.lastFire = now; explode(); chime();
+  }
+  if (pinch < 0.32 && G.prevPinch >= 0.32 && now - G.lastFire > 700) { // 捏合 → 也炸一下
+    G.lastFire = now; explode(); chime();
+  }
+  G.prevExt = ext; G.prevPinch = pinch;
+
+  camTip.textContent = ext >= 4 ? '🖐 张开 → 炸裂' : ext <= 1 ? '✊ 握拳 → 变暗'
+                     : pinch < 0.32 ? '👌 捏合 → 炸裂' : '👋 移动 → 旋转 / 靠近 → 放大';
+}
+
+function drawPreview(res) {
+  const w = camCv.width, h = camCv.height;
+  camCtx.save();
+  camCtx.translate(w, 0); camCtx.scale(-1, 1);
+  if (camVid.readyState >= 2) camCtx.drawImage(camVid, 0, 0, w, h);
+  camCtx.restore();
+  if (res && res.landmarks) {
+    for (const lms of res.landmarks) {
+      camCtx.strokeStyle = 'rgba(120,255,200,0.9)'; camCtx.lineWidth = 2;
+      camCtx.beginPath();
+      for (const [a, b] of HAND_BONES) {
+        camCtx.moveTo((1 - lms[a].x) * w, lms[a].y * h);
+        camCtx.lineTo((1 - lms[b].x) * w, lms[b].y * h);
+      }
+      camCtx.stroke();
+      camCtx.fillStyle = '#ffe9a8';
+      for (const p of lms) { camCtx.beginPath(); camCtx.arc((1 - p.x) * w, p.y * h, 2.4, 0, 6.283); camCtx.fill(); }
+    }
+  }
+}
+
+function detectHands() {
+  if (!G.on || !G.lm || camVid.readyState < 2) return;
+  if (camVid.currentTime === G.lastVideoTime) return;
+  G.lastVideoTime = camVid.currentTime;
+  let res;
+  try { res = G.lm.detectForVideo(camVid, performance.now()); } catch (e) { return; }
+  drawPreview(res);
+  if (res.landmarks && res.landmarks.length > 0) {
+    readHand(res.landmarks[0], performance.now());
+    G.active = true; G.lastSeen = performance.now();
+  } else if (performance.now() - G.lastSeen > 700) {
+    G.active = false;
+  }
+}
+
+async function enableHands() {
+  if (G.busy) return;
+  if (G.on) { disableHands(); return; }
+  G.busy = true;
+  const btn = document.getElementById('btnHand');
+  camBox.classList.remove('hidden');
+  camTip.textContent = '正在加载模型…';
+  btn.textContent = '✋ 加载中…';
+  try {
+    const vision = await import('./lib/vision_bundle.mjs');
+    const fileset = await vision.FilesetResolver.forVisionTasks('./lib/wasm');
+    const opts = { baseOptions: { modelAssetPath: './lib/hand_landmarker.task', delegate: 'GPU' },
+                   runningMode: 'VIDEO', numHands: 1 };
+    try { G.lm = await vision.HandLandmarker.createFromOptions(fileset, opts); }
+    catch (e) { opts.baseOptions.delegate = 'CPU'; G.lm = await vision.HandLandmarker.createFromOptions(fileset, opts); }
+
+    camTip.textContent = '正在打开摄像头…';
+    G.stream = await navigator.mediaDevices.getUserMedia({
+      video: { width: { ideal: 640 }, height: { ideal: 480 }, facingMode: 'user' }, audio: false
+    });
+    camVid.srcObject = G.stream;
+    await camVid.play();
+    G.on = true; G.busy = false;
+    btn.textContent = '✋ 手势 开'; btn.classList.add('on');
+    camTip.textContent = '把手放进画面里 👋';
+  } catch (err) {
+    G.busy = false;
+    btn.textContent = '✋ 手势';
+    camTip.textContent = '启动失败：' + (err && err.message ? err.message.slice(0, 36) : err);
+    console.error(err);
+  }
+}
+function disableHands() {
+  G.on = false; G.active = false;
+  if (G.stream) { G.stream.getTracks().forEach(t => t.stop()); G.stream = null; }
+  camBox.classList.add('hidden');
+  const btn = document.getElementById('btnHand');
+  btn.textContent = '✋ 手势'; btn.classList.remove('on');
+}
+
+/* ============================================================
+   8. 声音（WebAudio 现场合成，无音频文件）
+   ============================================================ */
+let ac = null, musicOn = false, musicTimer = null;
+function audioCtx() {
+  if (!ac) ac = new (window.AudioContext || window.webkitAudioContext)();
+  if (ac.state === 'suspended') ac.resume();
+  return ac;
+}
+function bell(freq, when, dur, vol) {
+  const a = audioCtx();
+  const g = a.createGain(), o = a.createOscillator(), o2 = a.createOscillator(), g2 = a.createGain();
+  o.type = 'sine'; o.frequency.value = freq;
+  o2.type = 'sine'; o2.frequency.value = freq * 2.01; g2.gain.value = 0.28;
+  o2.connect(g2); g2.connect(g); o.connect(g); g.connect(a.destination);
+  g.gain.setValueAtTime(0.0001, when);
+  g.gain.linearRampToValueAtTime(vol, when + 0.012);
+  g.gain.exponentialRampToValueAtTime(0.0001, when + dur);
+  o.start(when); o.stop(when + dur + 0.05);
+  o2.start(when); o2.stop(when + dur + 0.05);
+}
+const NOTES = { C5: 523.25, D5: 587.33, E5: 659.25, F5: 698.46, G5: 783.99, A5: 880.00 };
+const MELODY = [
+  ['E5',1],['E5',1],['E5',2], ['E5',1],['E5',1],['E5',2],
+  ['E5',1],['G5',1],['C5',1.5],['D5',0.5],['E5',4],
+  ['F5',1],['F5',1],['F5',1.5],['F5',0.5],['F5',1],['E5',1],['E5',1],['E5',0.5],['E5',0.5],
+  ['E5',1],['D5',1],['D5',1],['E5',1],['D5',2],['G5',2]
+];
+const BEAT = 0.28;
+function playLoop() {
+  const a = audioCtx();
+  let t = a.currentTime + 0.15;
+  for (const [n, b] of MELODY) { bell(NOTES[n], t, Math.max(0.28, b * BEAT * 1.2), 0.08); t += b * BEAT; }
+  musicTimer = setTimeout(() => { if (musicOn) playLoop(); }, 32 * BEAT * 1000 + 120);
+}
+function chime() {
+  const a = audioCtx();
+  const pick = [NOTES.C5, NOTES.E5, NOTES.G5, NOTES.A5];
+  bell(pick[(Math.random() * pick.length) | 0], a.currentTime + 0.01, 1.0, 0.06);
+}
+
+/* ============================================================
+   9. 渲染
+   ============================================================ */
+function projectPoint(x, y, z) {          // 世界坐标 → 屏幕像素（相对屏幕中心，y 向上）
+  const cy = Math.cos(rotY), sy = Math.sin(rotY);
+  const cx_ = Math.cos(rotX), sx_ = Math.sin(rotX);
+  // 与着色器里的 u_rot (R = Rx * Ry) 完全一致，否则光斑会和粒子错位
+  const qx = x * cy + z * sy;
+  const qy = sx_ * sy * x + cx_ * y - sx_ * cy * z;
+  const qz = -cx_ * sy * x + sx_ * y + cx_ * cy * z;
+  const k = CFG.FOV / (CFG.FOV + qz);
+  const S = baseScale * zoom;
+  return { x: qx * k * S, y: qy * k * S + offY, k };
+}
+
+function setQuad(u, cxPx, cyPx, sxPx, syPx, ang, r, g, b, alpha, mode) {
+  gl.uniform2f(u.u_center, cxPx, cyPx);
+  gl.uniform2f(u.u_size, sxPx, syPx);
+  gl.uniform2f(u.u_half, W / 2, H / 2);
+  gl.uniform1f(u.u_ang, ang);
+  gl.uniform3f(u.u_col, r, g, b);
+  gl.uniform1f(u.u_alpha, alpha);
+  gl.uniform1f(u.u_mode, mode);
+  gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+}
+
+function bindQuadProgram() {
+  gl.useProgram(progQD);
+  gl.bindBuffer(gl.ARRAY_BUFFER, quadBuf);
+  gl.enableVertexAttribArray(A_QD.a_q);
+  gl.vertexAttribPointer(A_QD.a_q, 2, gl.FLOAT, false, 0, 0);
+}
+
+function render(ts) {
+  requestAnimationFrame(render);
+  const dt = Math.min((ts - lastT) / 1000 || 0.016, 0.05);
+  lastT = ts;
+  tNow += dt;
+
+  /* --- 相机 --- */
+  detectHands();
+  if (G.active) {
+    rotY += (G.t.rotY - rotY) * 0.10;
+    rotX += (G.t.rotX - rotX) * 0.10;
+    zoom += (G.t.zoom - zoom) * 0.08;
+    vRotY = 0;
+  } else if (!dragging) {
+    rotY += (CFG.SPIN + vRotY) * dt;
+    vRotY *= 0.94;
+  }
+  bright += ((G.t.dim) - bright) * 0.08;
+
+  /* --- 炸裂时间轴 --- */
+  if (expElapsed >= 0) {
+    expElapsed += dt;
+    const x = expElapsed / CFG.EXPLODE;
+    if (x >= 1) { expElapsed = -1; explodeVal = 0; }
+    else explodeVal = x;                                  // 线性交给着色器塑形
+  } else explodeVal = 0;
+
+  if (shock >= 0) { shock += dt / 0.9; if (shock > 1) shock = -1; }
+
+  // 闲置一段时间自动来一发
+  if (expElapsed < 0) { autoDemo -= dt; if (autoDemo <= 0) { autoDemo = 16 + Math.random() * 10; explode(); } }
+
+  /* --- 雪 --- */
+  if (snowOn) {
+    for (let i = 0; i < SNOW_N; i++) {
+      const s = snow[i];
+      s.y += s.v * dt * 2.2;
+      s.x += (s.dr + Math.sin(tNow * 0.7 + s.ph) * 0.006) * dt * 2.2;
+      if (s.y > 1.03) { s.y = -0.03; s.x = Math.random(); }
+      if (s.x > 1.03) s.x = -0.03; else if (s.x < -0.03) s.x = 1.03;
+      snowP[i * 2] = s.x; snowP[i * 2 + 1] = s.y;
+    }
+  }
+
+  /* --- 画 --- */
+  gl.viewport(0, 0, canvas.width, canvas.height);
+  gl.clearColor(0, 0, 0, 1);
+  gl.clear(gl.COLOR_BUFFER_BIT);
+  gl.disable(gl.DEPTH_TEST);
+  gl.enable(gl.BLEND);
+
+  // 1) 背景
+  gl.blendFunc(gl.ONE, gl.ZERO);
+  gl.useProgram(progBG);
+  gl.bindBuffer(gl.ARRAY_BUFFER, quadBuf);
+  const aBG = gl.getAttribLocation(progBG, 'a_p');
+  gl.enableVertexAttribArray(aBG);
+  gl.vertexAttribPointer(aBG, 2, gl.FLOAT, false, 0, 0);
+  gl.uniform2f(U_BG.u_res, W, H);
+  gl.uniform1f(U_BG.u_time, tNow);
+  gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+
+  // 2) 加色混合开始
+  gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
+
+  // 2.1 星星
+  gl.useProgram(progSP);
+  gl.uniform1f(U_SP.u_time, tNow);
+  gl.uniform1f(U_SP.u_dpr, DPR);
+  gl.uniform1f(U_SP.u_twinkle, 1.0);
+  gl.bindBuffer(gl.ARRAY_BUFFER, bufStarP); gl.enableVertexAttribArray(A_SP.a_p); gl.vertexAttribPointer(A_SP.a_p, 2, gl.FLOAT, false, 0, 0);
+  gl.bindBuffer(gl.ARRAY_BUFFER, bufStarS); gl.enableVertexAttribArray(A_SP.a_s); gl.vertexAttribPointer(A_SP.a_s, 1, gl.FLOAT, false, 0, 0);
+  gl.bindBuffer(gl.ARRAY_BUFFER, bufStarA); gl.enableVertexAttribArray(A_SP.a_a); gl.vertexAttribPointer(A_SP.a_a, 1, gl.FLOAT, false, 0, 0);
+  gl.drawArrays(gl.POINTS, 0, STAR_N);
+
+  // 2.2 地面辉光（树根位置的一摊光）
+  bindQuadProgram();
+  const ground = projectPoint(0, -CFG.TREE_H / 2 - 10, 0);
+  setQuad(U_QD, ground.x, ground.y, Math.min(W, 1000) * 0.42 * zoom, Math.min(W, 1000) * 0.10 * zoom,
+          0, 0.10, 0.55, 0.38, 0.55, 0);
+
+  // 2.3 树顶光晕 + 光芒
+  const top = projectPoint(0, CFG.TREE_H / 2 + 36, 0);
+  const pulse = 0.86 + 0.14 * Math.sin(tNow * 2.1) + Math.sin(Math.PI * explodeVal) * 0.6;
+  setQuad(U_QD, top.x, top.y, 120 * top.k * zoom * pulse, 120 * top.k * zoom * pulse, 0, 0.55, 0.85, 1.0, 0.9, 0);
+  setQuad(U_QD, top.x, top.y, 46 * top.k * zoom * pulse, 46 * top.k * zoom * pulse, 0, 1.0, 0.88, 0.55, 1.0, 0);
+  const rayLen = 300 * top.k * zoom * pulse;
+  for (let i = 0; i < 4; i++) {
+    const ang = tNow * 0.22 + i * Math.PI / 4;
+    const long = (i % 2 === 0) ? 1 : 0.55;
+    setQuad(U_QD, top.x, top.y, rayLen * long, 4.2, ang, 1.0, 0.85, 0.5, 0.5, 1);
+  }
+
+  // 2.4 冲击波
+  if (shock >= 0) {
+    const r = 120 + shock * 900;
+    setQuad(U_QD, 0, offY, r, r * (H / W) * 0.9, 0, 0.55, 1.0, 0.8, (1 - shock) * 0.35, 2);
+  }
+
+  // 2.5 4.2 万粒子
+  gl.useProgram(progPT);
+  const cy = Math.cos(rotY), sy = Math.sin(rotY);
+  const cx_ = Math.cos(rotX), sx_ = Math.sin(rotX);
+  // R = Rx * Ry 的列主序
+  const m = new Float32Array([
+    cy,      sx_ * sy, -cx_ * sy,
+    0,       cx_,       sx_,
+    sy,     -sx_ * cy,  cx_ * cy
+  ]);
+  gl.uniformMatrix3fv(U_PT.u_rot, false, m);
+  gl.uniform1f(U_PT.u_time, tNow);
+  gl.uniform1f(U_PT.u_fov, CFG.FOV);
+  gl.uniform1f(U_PT.u_scale, baseScale * zoom * (1 + Math.sin(Math.PI * explodeVal) * 0.06));
+  gl.uniform1f(U_PT.u_halfW, W / 2);
+  gl.uniform1f(U_PT.u_halfH, H / 2);
+  gl.uniform1f(U_PT.u_offY, offY);
+  gl.uniform1f(U_PT.u_dpr, DPR);
+  gl.uniform1f(U_PT.u_explode, explodeVal);
+  gl.uniform1f(U_PT.u_bright, bright * (1 + Math.sin(Math.PI * explodeVal) * 0.25));
+  gl.uniform1f(U_PT.u_treeH, CFG.TREE_H);
+
+  gl.bindBuffer(gl.ARRAY_BUFFER, bufHome); gl.enableVertexAttribArray(A_PT.a_home); gl.vertexAttribPointer(A_PT.a_home, 3, gl.FLOAT, false, 0, 0);
+  gl.bindBuffer(gl.ARRAY_BUFFER, bufDir);  gl.enableVertexAttribArray(A_PT.a_dir);  gl.vertexAttribPointer(A_PT.a_dir, 3, gl.FLOAT, false, 0, 0);
+  gl.bindBuffer(gl.ARRAY_BUFFER, bufCol);  gl.enableVertexAttribArray(A_PT.a_col);  gl.vertexAttribPointer(A_PT.a_col, 3, gl.FLOAT, false, 0, 0);
+  gl.bindBuffer(gl.ARRAY_BUFFER, bufMeta); gl.enableVertexAttribArray(A_PT.a_meta); gl.vertexAttribPointer(A_PT.a_meta, 3, gl.FLOAT, false, 0, 0);
+  gl.drawArrays(gl.POINTS, 0, N);
+
+  // 2.6 雪
+  if (snowOn) {
+    gl.useProgram(progSP);
+    gl.uniform1f(U_SP.u_time, tNow);
+    gl.uniform1f(U_SP.u_dpr, DPR);
+    gl.uniform1f(U_SP.u_twinkle, 0.25);
+    gl.bindBuffer(gl.ARRAY_BUFFER, bufSnowP); gl.bufferSubData(gl.ARRAY_BUFFER, 0, snowP);
+    gl.enableVertexAttribArray(A_SP.a_p); gl.vertexAttribPointer(A_SP.a_p, 2, gl.FLOAT, false, 0, 0);
+    gl.bindBuffer(gl.ARRAY_BUFFER, bufSnowS); gl.enableVertexAttribArray(A_SP.a_s); gl.vertexAttribPointer(A_SP.a_s, 1, gl.FLOAT, false, 0, 0);
+    gl.bindBuffer(gl.ARRAY_BUFFER, bufSnowA); gl.enableVertexAttribArray(A_SP.a_a); gl.vertexAttribPointer(A_SP.a_a, 1, gl.FLOAT, false, 0, 0);
+    gl.drawArrays(gl.POINTS, 0, SNOW_N);
+  }
+
+  // 3) 文字随缩放淡出，别挡住树
+  document.getElementById('overlay').style.opacity = String(clamp((1.5 - zoom) / 0.35, 0, 1));
+}
+
+/* ============================================================
+   10. UI
+   ============================================================ */
+const btnMusic = document.getElementById('btnMusic');
+const btnSnow  = document.getElementById('btnSnow');
+function toggleMusic() {
+  musicOn = !musicOn;
+  btnMusic.classList.toggle('on', musicOn);
+  btnMusic.textContent = musicOn ? '🔔 音乐 开' : '🔔 音乐';
+  if (musicOn) playLoop(); else clearTimeout(musicTimer);
+}
+function toggleSnow() {
+  snowOn = !snowOn;
+  btnSnow.classList.toggle('on', snowOn);
+}
+document.getElementById('btnBoom').onclick  = () => { explode(); chime(); };
+document.getElementById('btnHand').onclick  = enableHands;
+btnMusic.onclick = toggleMusic;
+btnSnow.onclick  = toggleSnow;
+document.getElementById('btnReset').onclick = () => { rotY = 0.5; rotX = -0.05; zoom = 1; };
+
+/* ============================================================
+   11. 启动
+   ============================================================ */
+window.addEventListener('resize', resize);
+resize();
+requestAnimationFrame(render);
+
+window.__tree = {
+  G, readHand, explode, enableHands,
+  state: () => ({ on: G.on, active: G.active, rotY: +rotY.toFixed(3), zoom: +zoom.toFixed(3),
+                  explode: +explodeVal.toFixed(3), bright: +bright.toFixed(2),
+                  palm: +G.palm.toFixed(3), count: N, tip: camTip.textContent })
+};
+
+if (qs.get('hands')) setTimeout(enableHands, 600);
+
+/* —— 自检：?selftest=1 用假关键点验证手势换算 —— */
+if (qs.get('selftest')) {
+  const mkPose = (open) => {
+    const p = [];
+    for (let i = 0; i < 21; i++) p.push({ x: 0.5, y: 0.75 });
+    p[0] = { x: 0.50, y: 0.80 }; p[9] = { x: 0.50, y: 0.62 };
+    p[5] = { x: 0.42, y: 0.66 }; p[13] = { x: 0.58, y: 0.66 }; p[17] = { x: 0.36, y: 0.70 };
+    if (open) {
+      p[4]  = { x: 0.30, y: 0.62 }; p[3]  = { x: 0.36, y: 0.66 };
+      p[8]  = { x: 0.34, y: 0.34 }; p[6]  = { x: 0.40, y: 0.52 };
+      p[12] = { x: 0.50, y: 0.30 }; p[10] = { x: 0.50, y: 0.50 };
+      p[16] = { x: 0.64, y: 0.34 }; p[14] = { x: 0.58, y: 0.52 };
+      p[20] = { x: 0.74, y: 0.44 }; p[18] = { x: 0.66, y: 0.56 };
+    } else {
+      p[4]  = { x: 0.40, y: 0.70 }; p[3]  = { x: 0.44, y: 0.72 };
+      p[8]  = { x: 0.49, y: 0.74 }; p[6]  = { x: 0.46, y: 0.70 };
+      p[12] = { x: 0.50, y: 0.75 }; p[10] = { x: 0.50, y: 0.70 };
+      p[16] = { x: 0.52, y: 0.75 }; p[14] = { x: 0.54, y: 0.70 };
+      p[20] = { x: 0.54, y: 0.75 }; p[18] = { x: 0.57, y: 0.71 };
+    }
+    return p;
+  };
+  readHand(mkPose(true), 0);
+  const openRes = { dim: G.t.dim, rotY: +G.t.rotY.toFixed(3), zoom: +G.t.zoom.toFixed(3) };
+  readHand(mkPose(false), 5000);
+  const fistRes = { dim: G.t.dim };
+  readHand(mkPose(true).map(q => ({ x: q.x - 0.25, y: q.y })), 9000);
+  const leftRot = +G.t.rotY.toFixed(3);
+  const out = { openRes, fistRes, leftRot, particles: N,
+                pass: openRes.dim === 1 && fistRes.dim === 0.45 && leftRot < 0 };
+  const pre = document.createElement('pre');
+  pre.id = 'selftest';
+  pre.textContent = 'SELFTEST ' + JSON.stringify(out);
+  pre.style.cssText = 'position:fixed;left:8px;top:8px;color:#0f0;font:12px monospace;z-index:99';
+  document.body.appendChild(pre);
+}
+})();
+</script>
+</body>
+</html>
