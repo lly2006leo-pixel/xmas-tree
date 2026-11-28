@@ -42,24 +42,51 @@
   .cam #camTip { position: absolute; left: 0; right: 0; bottom: 0; padding: 8px 10px; font: 11px/1.4 "Segoe UI", "Microsoft YaHei", sans-serif;
                  color: #e0e9e1; background: linear-gradient(to top, rgba(2, 7, 7, .88), rgba(2, 7, 7, 0)); }
 
+  /* 炸裂后弹出的祝福语：金箔书法字（渐变金 + 微凸边 + 掠光） */
   .wish { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
-          pointer-events: none; z-index: 20; opacity: 0; transition: opacity .5s ease; }
+          pointer-events: none; z-index: 20; opacity: 0; transition: opacity .45s ease; }
   .wish.show { opacity: 1; }
-  .wish .line { position: relative; text-align: center; margin-top: -4vh; }
-  .wish .line::before { content: ''; position: absolute; inset: -22% -14%; z-index: -1;
-    background: radial-gradient(closest-side, rgba(1, 7, 7, .72), rgba(1, 7, 7, 0) 78%);
-    filter: blur(20px); opacity: 0; transition: opacity .9s ease .25s; }
+  .wish .line { position: relative; text-align: center; margin-top: -3.5vh; padding: 26px 10px 30px; }
+  /* 字后面压一层暗，粒子再密也读得清 */
+  .wish .line::before { content: ''; position: absolute; inset: -16% -12%; z-index: -1;
+    background: radial-gradient(closest-side, rgba(1, 7, 7, .74), rgba(1, 7, 7, 0) 76%);
+    filter: blur(22px); opacity: 0; transition: opacity .9s ease .3s; }
   .wish.show .line::before { opacity: 1; }
+  /* 字下面一条金色细线，落定后从中间展开 */
+  .wish .line::after { content: ''; position: absolute; left: 50%; bottom: 6px; transform: translateX(-50%);
+    height: 1px; width: 0;
+    background: linear-gradient(90deg, rgba(216, 184, 119, 0) 0%, rgba(246, 227, 180, .85) 50%, rgba(216, 184, 119, 0) 100%); }
+  .wish.show .line::after { animation: wishRule 1s ease .62s forwards; }
+  @keyframes wishRule { to { width: min(46vw, 520px); } }
+
   .wish .ch {
-    display: inline-block; font: 600 clamp(40px, 7.6vw, 118px)/1.1 "STXingkai", "华文行楷", "STKaiti", "KaiTi", "LiSu", "隶书", "Microsoft YaHei", serif;
-    color: #e8d5a2; text-shadow: 0 0 22px rgba(211, 181, 113, .45);
-    opacity: 0; transform: translateY(48px) scale(.55) rotate(-10deg); filter: blur(10px);
+    display: inline-block;
+    font: 800 clamp(42px, 7.2vw, 112px)/1.16 "STXingkai", "华文行楷", "STKaiti", "KaiTi", serif;
+    letter-spacing: .045em;
+    background: linear-gradient(104deg, #a8771f 0%, #d9ae55 15%, #ffe9a8 31%, #fffdf0 43%,
+                #f3c85c 55%, #b8842c 71%, #ecca7d 87%, #fff4c9 100%);
+    background-size: 210% 100%;
+    -webkit-background-clip: text; background-clip: text; color: transparent;
+    -webkit-text-stroke: .9px rgba(255, 238, 186, .30);
+    filter: drop-shadow(0 1px 0 rgba(88, 54, 8, .85))     /* 一点点立体 */
+            drop-shadow(0 2px 0 rgba(70, 42, 6, .5))
+            drop-shadow(0 10px 26px rgba(0, 0, 0, .68))   /* 落地阴影 */
+            drop-shadow(0 0 24px rgba(255, 186, 74, .5))  /* 暖光 */
+            drop-shadow(0 0 78px rgba(255, 140, 30, .32));
+    opacity: 0;
   }
-  .wish.show .ch { animation: wishPop .95s cubic-bezier(.16, 1.5, .38, 1) forwards; }
+  /* 注意：入场动画只碰 opacity/transform，不碰 filter，否则会把上面几层 drop-shadow 覆盖掉 */
+  .wish.show .ch { animation: wishPop .92s cubic-bezier(.16, 1.45, .4, 1) forwards,
+                              wishSheen 5.4s linear .9s infinite; }
   @keyframes wishPop {
-    0% { opacity: 0; transform: translateY(48px) scale(.55) rotate(-10deg); filter: blur(10px); }
-    60% { opacity: 1; transform: translateY(-8px) scale(1.12) rotate(2deg); filter: blur(0); }
-    100% { opacity: 1; transform: translateY(0) scale(1) rotate(0); filter: blur(0); }
+    0%   { opacity: 0; transform: translateY(54px) scale(.62) rotate(-6deg); }
+    62%  { opacity: 1; transform: translateY(-9px) scale(1.09) rotate(1.5deg); }
+    100% { opacity: 1; transform: none; }
+  }
+  /* 金箔上一个高光慢慢扫过去 */
+  @keyframes wishSheen {
+    0%   { background-position: 190% 0; }
+    100% { background-position: -50% 0; }
   }
 
   .hint { position: fixed; left: 50%; bottom: 25px; transform: translateX(-50%); z-index: 10; text-align: center;
