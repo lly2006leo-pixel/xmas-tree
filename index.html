@@ -6,79 +6,72 @@
 <title>🎄 Interactive Christmas Tree · WebGL</title>
 <style>
   * { box-sizing: border-box; }
-  html, body { margin: 0; height: 100%; overflow: hidden; background: #01030a; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #03070a; }
+  body::before { content: ''; position: fixed; inset: 18px; z-index: 2; pointer-events: none; border: 1px solid rgba(180, 224, 208, .055); }
   #gl { position: fixed; inset: 0; display: block; cursor: grab; touch-action: none; }
   #gl.dragging { cursor: grabbing; }
 
-  /* 标题用 DOM 渲染，比 canvas 文字锐利，辉光交给 CSS */
-  .overlay { position: fixed; left: 0; right: 0; bottom: 0; padding-bottom: 4.2vh; text-align: center; pointer-events: none; z-index: 5; transition: opacity .35s ease; }
+  .overlay { position: fixed; left: 0; right: 0; bottom: 0; padding: 0 24px 5.4vh; text-align: center; pointer-events: none; z-index: 5; transition: opacity .35s ease; }
+  .overlay::before { content: ''; display: block; width: 30px; height: 1px; margin: 0 auto 18px; background: #c6a969; opacity: .8; }
   .overlay .title {
-    font: 700 clamp(26px, 3.9vw, 62px)/1.05 "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
-    letter-spacing: .02em;
-    background: linear-gradient(100deg, #ffe6a6 0%, #fffdf4 42%, #fffdf4 58%, #ffcf7a 100%);
-    -webkit-background-clip: text; background-clip: text; color: transparent;
-    filter: drop-shadow(0 0 18px rgba(255, 205, 110, .75)) drop-shadow(0 0 60px rgba(255, 170, 60, .35));
+    font: 500 clamp(27px, 3.4vw, 54px)/1.08 "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+    color: #f3f1e8; text-shadow: 0 2px 24px rgba(188, 224, 207, .22);
   }
   .overlay .sub {
-    margin-top: .5em;
-    font: 600 clamp(13px, 1.5vw, 22px)/1 "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
-    letter-spacing: .28em; color: #c8ffe6; opacity: .92;
-    text-shadow: 0 0 14px rgba(110, 255, 200, .8), 0 0 44px rgba(60, 220, 160, .45);
+    margin-top: 13px; font: 400 12px/1.4 "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+    letter-spacing: 0; color: rgba(201, 220, 211, .72);
   }
 
-  .hud { position: fixed; top: 18px; right: 18px; display: flex; gap: 9px; z-index: 10; flex-wrap: wrap; justify-content: flex-end; max-width: 60vw; }
+  .hud { position: fixed; top: 34px; right: 38px; display: flex; gap: 7px; z-index: 10; flex-wrap: wrap; justify-content: flex-end; max-width: 62vw; }
   .hud button {
-    font: 500 13px/1 "Segoe UI", "Microsoft YaHei", sans-serif;
-    color: #d9f5e6; background: rgba(160, 255, 220, .05);
-    border: 1px solid rgba(140, 255, 200, .22); border-radius: 999px;
-    padding: 10px 15px; cursor: pointer; backdrop-filter: blur(10px);
-    transition: .18s ease; white-space: nowrap;
+    min-height: 36px; padding: 0 13px; border: 1px solid rgba(185, 218, 202, .14); border-radius: 4px;
+    color: rgba(224, 236, 229, .82); background: rgba(8, 17, 18, .48);
+    font: 400 12px/1 "Segoe UI", "Microsoft YaHei", sans-serif; cursor: pointer; backdrop-filter: blur(12px);
+    transition: color .2s ease, background .2s ease, border-color .2s ease; white-space: nowrap;
   }
-  .hud button:hover { background: rgba(140, 255, 200, .16); border-color: rgba(140, 255, 200, .55); transform: translateY(-1px); }
-  .hud button.on { background: rgba(255, 214, 96, .18); border-color: rgba(255, 214, 96, .6); color: #ffe9ad; box-shadow: 0 0 18px rgba(255, 200, 90, .25); }
-  .hud button.boom { background: rgba(255, 90, 120, .16); border-color: rgba(255, 110, 140, .55); color: #ffd0da; }
-  .hud button.boom:hover { background: rgba(255, 90, 120, .3); }
+  .hud button:hover { color: #f4f4ec; background: rgba(113, 154, 134, .16); border-color: rgba(190, 225, 205, .38); }
+  .hud button.on { color: #e6d3a0; background: rgba(185, 151, 83, .12); border-color: rgba(203, 176, 119, .4); }
+  .hud button.boom { color: #e6d3a0; border-color: rgba(203, 176, 119, .3); background: rgba(185, 151, 83, .08); }
+  .hud button.boom:hover { background: rgba(185, 151, 83, .2); }
 
-  .cam { position: fixed; left: 18px; bottom: 18px; width: 232px; z-index: 10; border-radius: 16px; overflow: hidden;
-         background: #000; border: 1px solid rgba(140, 255, 200, .28); box-shadow: 0 10px 40px rgba(0, 0, 0, .6); }
+  .cam { position: fixed; left: 34px; bottom: 34px; width: 232px; z-index: 10; overflow: hidden;
+         background: #07100f; border: 1px solid rgba(172, 212, 194, .24); box-shadow: 0 16px 48px rgba(0, 0, 0, .5); }
   .cam.hidden { display: none; }
   .cam video { display: none; }
-  .cam canvas { display: block; width: 100%; height: auto; }
-  .cam #camTip { position: absolute; left: 0; right: 0; bottom: 0; padding: 6px 9px; font: 12px/1.3 "Segoe UI", "Microsoft YaHei", sans-serif;
-                 color: #d8ffe9; background: linear-gradient(to top, rgba(0, 0, 0, .8), rgba(0, 0, 0, 0)); }
+  .cam canvas { display: block; width: 100%; height: auto; opacity: .88; }
+  .cam #camTip { position: absolute; left: 0; right: 0; bottom: 0; padding: 8px 10px; font: 11px/1.4 "Segoe UI", "Microsoft YaHei", sans-serif;
+                 color: #e0e9e1; background: linear-gradient(to top, rgba(2, 7, 7, .88), rgba(2, 7, 7, 0)); }
 
-  /* 炸裂后弹出的祝福语 */
   .wish { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
           pointer-events: none; z-index: 20; opacity: 0; transition: opacity .5s ease; }
   .wish.show { opacity: 1; }
   .wish .line { position: relative; text-align: center; margin-top: -4vh; }
-  .wish .line::before {                       /* 字后面压一层暗光，粒子再密也读得清 */
-    content: ''; position: absolute; inset: -22% -14%; z-index: -1;
-    background: radial-gradient(closest-side, rgba(0, 0, 0, .62), rgba(0, 0, 0, 0) 78%);
-    filter: blur(20px); opacity: 0; transition: opacity .9s ease .25s;
-  }
+  .wish .line::before { content: ''; position: absolute; inset: -22% -14%; z-index: -1;
+    background: radial-gradient(closest-side, rgba(1, 7, 7, .72), rgba(1, 7, 7, 0) 78%);
+    filter: blur(20px); opacity: 0; transition: opacity .9s ease .25s; }
   .wish.show .line::before { opacity: 1; }
   .wish .ch {
-    display: inline-block;
-    font: 800 clamp(40px, 7.6vw, 118px)/1.1 "STXingkai", "华文行楷", "STKaiti", "KaiTi",
-          "LiSu", "隶书", "Microsoft YaHei", serif;
-    letter-spacing: .04em;
-    background: linear-gradient(176deg, #fff8e0 0%, #ffe08a 30%, #ffb43c 62%, #ffe9a8 100%);
-    -webkit-background-clip: text; background-clip: text; color: transparent;
-    filter: drop-shadow(0 0 10px rgba(255, 205, 110, .95)) drop-shadow(0 0 42px rgba(255, 150, 40, .65));
+    display: inline-block; font: 600 clamp(40px, 7.6vw, 118px)/1.1 "STXingkai", "华文行楷", "STKaiti", "KaiTi", "LiSu", "隶书", "Microsoft YaHei", serif;
+    color: #e8d5a2; text-shadow: 0 0 22px rgba(211, 181, 113, .45);
     opacity: 0; transform: translateY(48px) scale(.55) rotate(-10deg); filter: blur(10px);
-    text-shadow: none;
   }
   .wish.show .ch { animation: wishPop .95s cubic-bezier(.16, 1.5, .38, 1) forwards; }
   @keyframes wishPop {
-    0%   { opacity: 0; transform: translateY(48px) scale(.55) rotate(-10deg); filter: blur(10px); }
-    60%  { opacity: 1; transform: translateY(-8px) scale(1.12) rotate(2deg);  filter: blur(0); }
-    100% { opacity: 1; transform: translateY(0) scale(1) rotate(0);            filter: blur(0); }
+    0% { opacity: 0; transform: translateY(48px) scale(.55) rotate(-10deg); filter: blur(10px); }
+    60% { opacity: 1; transform: translateY(-8px) scale(1.12) rotate(2deg); filter: blur(0); }
+    100% { opacity: 1; transform: translateY(0) scale(1) rotate(0); filter: blur(0); }
   }
 
-  .hint { position: fixed; left: 50%; bottom: 12px; transform: translateX(-50%); z-index: 10; text-align: center;
-          font: 12px/1.5 "Segoe UI", "Microsoft YaHei", sans-serif; color: rgba(200, 235, 220, .4); letter-spacing: .5px; white-space: nowrap; pointer-events: none; }
-  @media (max-width: 620px) { .hint { font-size: 11px; white-space: normal; width: 92vw; } .hud { top: 12px; right: 12px; gap: 6px; } .hud button { padding: 8px 11px; font-size: 12px; } }
+  .hint { position: fixed; left: 50%; bottom: 25px; transform: translateX(-50%); z-index: 10; text-align: center;
+          font: 11px/1.5 "Segoe UI", "Microsoft YaHei", sans-serif; color: rgba(194, 213, 203, .42); letter-spacing: 0; white-space: nowrap; pointer-events: none; }
+  @media (max-width: 620px) {
+    body::before { inset: 8px; }
+    .hint { bottom: 18px; font-size: 10px; white-space: normal; width: 88vw; }
+    .hud { top: 20px; right: 20px; left: 20px; gap: 5px; max-width: none; }
+    .hud button { min-height: 32px; padding: 0 9px; font-size: 11px; }
+    .overlay { padding-bottom: 8vh; }
+    .cam { left: 18px; bottom: 18px; width: min(42vw, 190px); }
+  }
 </style>
 </head>
 <body>
@@ -196,14 +189,15 @@ void main() {
   vec2 p = v_uv - vec2(0.5, 0.56);
   p.x *= u_res.x / u_res.y;
   float d = length(p);
-  vec3 deep = vec3(0.006, 0.012, 0.030);
-  vec3 glow = vec3(0.030, 0.115, 0.085);
-  float g = exp(-d * 2.4);
+  vec3 deep = vec3(0.004, 0.009, 0.014);
+  vec3 glow = vec3(0.018, 0.067, 0.052);
+  float g = exp(-d * 2.15);
   // 极光一样的缓慢呼吸
   float aur = 0.5 + 0.5 * sin(u_time * 0.25 + v_uv.x * 3.0);
   vec3 col = deep + glow * g * (0.75 + 0.45 * aur);
-  float vig = smoothstep(1.20, 0.10, d);
-  col *= 0.40 + 0.60 * vig;
+  float vig = smoothstep(1.12, 0.16, d);
+  col *= 0.30 + 0.70 * vig;
+  col += vec3(0.012, 0.020, 0.020) * exp(-pow((v_uv.y - 0.16) * 7.0, 2.0));
   gl_FragColor = vec4(col, 1.0);
 }`;
 
@@ -220,6 +214,7 @@ uniform float u_time, u_fov, u_scale, u_halfW, u_halfH, u_offY, u_dpr;
 uniform float u_explode, u_bright, u_treeH;
 
 varying vec3 v_col;
+varying mediump float v_alpha;
 
 void main() {
   vec3 p = a_home;
@@ -241,6 +236,9 @@ void main() {
   float ca = cos(ang), sa = sin(ang);
   p.xz = mat2(ca, -sa, sa, ca) * p.xz;
 
+  // 只拉伸树的纵向轮廓，保留枝盘宽度与相机交互。
+  p.y *= 1.10;
+
   // ---- 相机 ----
   vec3 q = u_rot * p;
   float k = u_fov / (u_fov + q.z);
@@ -248,28 +246,34 @@ void main() {
   gl_Position = vec4(sp.x / u_halfW, (sp.y + u_offY) / u_halfH, 0.0, 1.0);
 
   // ---- 亮度：透视 + 闪烁 + 沿树上升的光波 + 炸裂闪光 ----
-  float tw = 0.62 + 0.38 * sin(u_time * (0.7 + a_meta.z) + a_meta.y * 30.0);
+  float tw = 0.68 + 0.32 * sin(u_time * (0.7 + a_meta.z) + a_meta.y * 30.0);
   float bright = (0.45 + 0.55 * k) * tw;
   float waveY = fract(u_time * 0.20) * 760.0 - 150.0;
-  bright += 1.35 * max(0.0, 1.0 - abs(a_home.y - waveY) / 85.0);
+  bright += 1.05 * max(0.0, 1.0 - abs(a_home.y - waveY) / 85.0);
   // 越靠树顶粒子越挤，必须按高度压亮度，否则顶上一片死白
   float uu = clamp((a_home.y + u_treeH * 0.5) / u_treeH, 0.0, 1.0);
-  bright *= mix(1.0, 0.24, pow(uu, 1.7));
+  bright *= mix(1.0, 0.23, smoothstep(0.50, 1.0, uu));
+  // 近处粒子更亮、更大；树心有光，轮廓保留柔和的暗边。
+  float front = clamp(0.5 - q.z / (u_treeH * 0.70), 0.0, 1.0);
+  float core = 1.0 - smoothstep(0.0, 1.0, abs(q.x) / max(8.0, u_treeH * 0.36 * (1.0 - uu)));
+  bright *= mix(0.82, 1.18, front) * (1.0 + core * 0.08);
   bright *= (1.0 + burst * 1.25) * u_bright;
 
   v_col = a_col * bright;
-  gl_PointSize = max(1.0, a_meta.x * k * u_scale * u_dpr * (1.0 + burst * 0.55));
+  v_alpha = mix(0.80, 1.0, front);
+  gl_PointSize = max(1.0, a_meta.x * mix(0.86, 1.14, front) * k * u_scale * u_dpr * (1.0 + burst * 0.55));
 }`;
 const PT_FS = `
 precision mediump float;
 varying vec3 v_col;
+varying mediump float v_alpha;
 void main() {
   vec2 d = gl_PointCoord - vec2(0.5);
   float r = length(d) * 2.0;
   if (r > 1.0) discard;
   float a = 1.0 - r;
-  a = a * a * pow(a, 1.4) * (2.3 - 1.3 * a);   // 亮核 + 柔边
-  gl_FragColor = vec4(v_col, a);
+  a = a * a * a * (2.0 - a);   // 亮核 + 稍宽的柔边，省去逐片元 pow
+  gl_FragColor = vec4(v_col, a * v_alpha);
 }`;
 
 /* ---- 2.3 屏幕点（星星 / 雪） ---- */
@@ -363,15 +367,15 @@ const aMeta = new Float32Array(N * 3);
 
 // 调色板（线性化前的近似 sRGB，直接喂给 GPU）
 const PAL = [
-  [0.07, 0.52, 0.30],   // 深松绿
-  [0.13, 0.78, 0.44],   // 松绿
-  [0.28, 1.00, 0.60],   // 亮绿
-  [0.68, 1.00, 0.84],   // 冰绿高光
-  [1.00, 0.86, 0.42],   // 金
-  [1.00, 0.58, 0.26],   // 橙
-  [1.00, 0.28, 0.38],   // 圣诞红
-  [0.50, 0.84, 1.00],   // 冰蓝
-  [1.00, 1.00, 1.00]    // 白
+  [0.045, 0.23, 0.155], // 深松绿：底部保留可见的常亮光
+  [0.085, 0.41, 0.285], // 松绿
+  [0.16, 0.62, 0.43],   // 青绿高光
+  [0.42, 0.72, 0.59],   // 冰绿
+  [0.78, 0.64, 0.36],   // 香槟金
+  [0.88, 0.65, 0.34],   // 暖金
+  [0.57, 0.66, 0.54],   // 鼠尾草绿
+  [0.48, 0.68, 0.64],   // 雾青
+  [0.94, 0.89, 0.73]    // 暖白
 ];
 
 (function buildParticles() {
@@ -380,11 +384,11 @@ const PAL = [
   while (i < N) {
     // u: 0 底部 → 1 树顶；pow 让底部更密，像真松枝
     const u = Math.min(0.985, Math.pow(Math.random(), 0.62));
-    if (u > 0.86 && Math.random() > 0.16) continue;    // 树尖只留少量，避免糊成白光
+    if (u > 0.86 && Math.random() > 0.30) continue;    // 适量补满树冠；亮度由高度衰减控制
 
     // 6 层枝盘起伏：sin 让半径一张一缩，才有树的味道
     const tier = 1 + 0.15 * Math.sin(u * Math.PI * 2 * 6);
-    const rad = R * Math.pow(1 - u, 1.06) * (0.80 + Math.random() * 0.20) * tier;
+    const rad = R * Math.pow(1 - u, 0.94) * (0.80 + Math.random() * 0.20) * tier;
     const ang = i * 2.399963 + (Math.random() - 0.5) * 0.5;   // 黄金角，铺得均匀不结块
     const y = -Ht / 2 + u * Ht;
 
@@ -400,14 +404,15 @@ const PAL = [
     aDir[i * 3 + 1] = dy / len * mag;
     aDir[i * 3 + 2] = dz / len * mag;
 
-    // 颜色：主体绿色，少量金/红/冰蓝装饰球
+    // 85% 冷绿 / 冰青，15% 香槟金 / 暖金 / 暖白，均匀散落全树
     let ci = u < 0.45 ? 0 : (u < 0.80 ? 1 : 2);
     let size = 3.0 + Math.random() * 2.2;
     const r = Math.random();
-    if (r < 0.040)      { ci = 4; size = 5.2 + Math.random() * 2.6; }
-    else if (r < 0.090) { ci = 6; size = 4.8 + Math.random() * 2.4; }
-    else if (r < 0.125) { ci = 7; size = 4.2 + Math.random() * 2.0; }
-    else if (r < 0.145) { ci = 8; size = 3.8 + Math.random() * 1.8; }
+    if (r < 0.070)      { ci = 4; size = 5.0 + Math.random() * 2.2; }
+    else if (r < 0.110) { ci = 5; size = 4.8 + Math.random() * 2.0; }
+    else if (r < 0.150) { ci = 8; size = 3.8 + Math.random() * 1.8; }
+    else if (r < 0.200) { ci = 6; size = 4.8 + Math.random() * 2.4; }
+    else if (r < 0.235) { ci = 7; size = 4.2 + Math.random() * 2.0; }
     else if (Math.random() < 0.16) ci = 3;
     const c = PAL[ci];
     const jitter = 0.85 + Math.random() * 0.3;         // 颜色微抖，避免死板
@@ -706,6 +711,7 @@ function chime() {
    9. 渲染
    ============================================================ */
 function projectPoint(x, y, z) {          // 世界坐标 → 屏幕像素（相对屏幕中心，y 向上）
+  y *= 1.10;                           // 与粒子纵向拉伸一致，让树顶、树根光晕贴合
   const cy = Math.cos(rotY), sy = Math.sin(rotY);
   const cx_ = Math.cos(rotX), sx_ = Math.sin(rotX);
   // 与着色器里的 u_rot (R = Rx * Ry) 完全一致，否则光斑会和粒子错位
@@ -813,8 +819,14 @@ function render(ts) {
   // 2.2 地面辉光（树根位置的一摊光）
   bindQuadProgram();
   const ground = projectPoint(0, -CFG.TREE_H / 2 - 10, 0);
-  setQuad(U_QD, ground.x, ground.y, Math.min(W, 1000) * 0.42 * zoom, Math.min(W, 1000) * 0.10 * zoom,
-          0, 0.10, 0.55, 0.38, 0.55, 0);
+  const groundScale = baseScale * zoom * ground.k;
+  // QD_FS 已输出预乘颜色，ONE/ONE 避免透明度被二次相乘。
+  gl.blendFunc(gl.ONE, gl.ONE);
+  setQuad(U_QD, ground.x, ground.y, CFG.TREE_R * 1.45 * groundScale, 62 * groundScale,
+          0, 0.08, 0.48, 0.30, 0.42 * bright, 0);
+  setQuad(U_QD, ground.x, ground.y + 4 * groundScale, CFG.TREE_R * 0.72 * groundScale, 25 * groundScale,
+          0, 0.12, 0.68, 0.43, 0.24 * bright, 0);
+  gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
 
   // 2.3 树顶光晕 + 光芒
   const top = projectPoint(0, CFG.TREE_H / 2 + 36, 0);
